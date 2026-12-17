@@ -793,7 +793,7 @@ function reload(){
       if(e.needsLogin){showLogin(e.message);return}
       setSync('error');
       if(!state.loaded)$('#banner').innerHTML=`<div class="banner error"><span>無法載入資料：${esc(e.message)}</span><button class="btn primary" type="button" data-act="retry">重試</button></div>`;
-      else toast('無法更新資料：'+e.message);
+      else if(e.code!=='network')toast('無法更新資料：'+e.message); // 斷網時只把燈號改成「連線異常」，網路恢復後自動同步
     }finally{loading=null}
   })();
   return loading;
@@ -1436,7 +1436,9 @@ async function exportSearch(how){
 function updateSearch(){ui.search.paused=false;if(searchActive()&&effView()==='cal')setView('list');renderSearch()}
 let srTimer=null;
 $('#sr-q').addEventListener('input',e=>{clearTimeout(srTimer);srTimer=setTimeout(()=>{ui.search.q=e.target.value;updateSearch()},150)});
-$('#sr-q').addEventListener('keydown',e=>{if(e.key==='Escape'){e.target.value='';ui.search.q='';updateSearch()}});
+const composing=e=>e.isComposing||e.keyCode===229; // 注音等輸入法選字中（Safari 在選字確定後還會送一次 keyCode 229）
+$('#add-title').addEventListener('keydown',e=>{if(e.key==='Enter'&&composing(e))e.preventDefault()}); // 選字的 Enter 不要送出表單
+$('#sr-q').addEventListener('keydown',e=>{if(e.key==='Escape'&&!composing(e)){e.target.value='';ui.search.q='';updateSearch()}});
 $('#sr-filter').addEventListener('click',()=>{ui.search.open=!ui.search.open;renderSearch()});
 function toggleIn(list,all,key){
   if(key==='all')return all.map(x=>x[0]);
@@ -1629,6 +1631,7 @@ document.addEventListener('input',e=>{ // 備註：打字時先記在畫面，�
     debounceWrite('sn-'+s.id,()=>API.updateSub(s.id,{note:s.note}))}
 });
 document.addEventListener('keydown',e=>{
+  if(composing(e))return;
   if(e.key==='Enter'&&e.target.matches('[data-addsub]')){e.preventDefault();const t=findT(e.target.closest('[data-id]').dataset.id);actions.addSub(t)}
   if(e.key==='Enter'&&e.target.matches('.sub-title,.text-in[data-f="title"]')){e.target.blur()}
 });
@@ -1641,7 +1644,7 @@ function editTitle(span){
   let finished=false;
   const finish=commit=>{if(finished)return;finished=true;const v=inp.value.trim();
     if(commit&&v&&v!==t.title)patchTask(t,{title:v});else render()};
-  inp.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter'){e.preventDefault();finish(true)}else if(e.key==='Escape'){e.preventDefault();finish(false)}});
+  inp.addEventListener('keydown',e=>{e.stopPropagation();if(composing(e))return;if(e.key==='Enter'){e.preventDefault();finish(true)}else if(e.key==='Escape'){e.preventDefault();finish(false)}});
   inp.addEventListener('blur',()=>finish(true));
 }
 document.addEventListener('dblclick',e=>{const span=e.target.closest('[data-edit]');if(!span)return;e.preventDefault();editTitle(span)});
@@ -1816,6 +1819,7 @@ function canAutoRefresh(){
     &&!document.querySelector('dialog[open]')&&!(ae&&ae.matches&&ae.matches('input,textarea,select'));
 }
 setInterval(()=>{if(canAutoRefresh())reload()},60000);
+addEventListener('online',()=>{if(canAutoRefresh())reload()}); // 網路恢復時立刻同步
 document.addEventListener('visibilitychange',()=>{if(document.hidden){flushAllWrites();return}checkDay();if(canAutoRefresh())reload()});
 window.addEventListener('pagehide',flushAllWrites);
 

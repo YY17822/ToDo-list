@@ -26,8 +26,11 @@
   }
 
   /* ---------------- 登入狀態（只存登入憑證，不存任何待辦資料） ---------------- */
-  let session = null;
-  try { session = JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { session = null; }
+  const readStored = () => { try { return JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { return null; } };
+  let session = readStored();
+  // 同一台電腦開了兩個視窗（例如安裝的 App＋瀏覽器分頁）時，共用同一份登入憑證：
+  // 另一個視窗換了新憑證或登出，這裡立刻跟著更新，才不會拿已作廢的舊憑證去換而被整組登出。
+  addEventListener('storage', e => { if (e.key === SESSION_KEY || e.key === null) session = readStored(); });
   function setSession(s) {
     session = s;
     try { s ? localStorage.setItem(SESSION_KEY, JSON.stringify(s)) : localStorage.removeItem(SESSION_KEY); } catch (e) {}
@@ -57,10 +60,28 @@
 
   let refreshing = null;
   function refresh() {
+    if (refreshing) return refreshing;
+    // 另一個視窗可能已經換好新憑證：直接沿用，不要拿舊的去換
+    const stored = readStored();
+    if (stored?.refresh_token && stored.refresh_token !== session?.refresh_token) {
+      session = stored;
+      if (session.expires_at - 60 >= Date.now() / 1000) return Promise.resolve();
+    }
     if (!session?.refresh_token) return Promise.reject(new ApiError('請重新登入。', 401, 'no_session'));
-    refreshing ??= authPost('/token?grant_type=refresh_token', { refresh_token: session.refresh_token })
+    const used = session.refresh_token;
+    refreshing = authPost('/token?grant_type=refresh_token', { refresh_token: used })
       .then(keepSession)
-      .catch(e => { if (e.status >= 400 && e.status < 500) setSession(null); throw new ApiError('登入已過期，請重新登入。', 401, 'no_session'); })
+      .catch(e => {
+        if (e.status >= 400 && e.status < 500) {
+          // 被拒絕時再確認一次：若另一個視窗剛好換好了，就用它的，不要把大家都登出
+          const now = readStored();
+          if (now?.refresh_token && now.refresh_token !== used) { session = now; return; }
+          setSession(null);
+          throw new ApiError('登入已過期，請重新登入。', 401, 'no_session');
+        }
+        // 斷網或伺服器暫時故障：憑證可能仍然有效，不要求重新登入
+        throw new ApiError('連不上伺服器，請檢查網路。', e.status || 0, 'network');
+      })
       .finally(() => { refreshing = null; });
     return refreshing;
   }
@@ -71,7 +92,7 @@
   }
 
   /* ---------------- 共用的資料請求 ---------------- */
-  async function rest(method, path, { body, prefer } = {}, retry = true) {
+  async function rest(method, path, { body, prefer, count } = {}, retry = true) {
     const headers = {
       apikey: C.publishableKey,
       Authorization: 'Bearer ' + await accessToken(),
@@ -79,12 +100,12 @@
       'Content-Profile': C.schema,
     };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    if (prefer) headers.Prefer = prefer;
+    if (prefer || count) headers.Prefer = [prefer, count && 'count=exact'].filter(Boolean).join(',');
     let r;
     try {
       r = await fetch(REST + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     } catch (e) { throw new ApiError('連不上伺服器，請檢查網路。', 0, 'network'); }
-    if (r.status === 401 && retry) { await refresh(); return rest(method, path, { body, prefer }, false); }
+    if (r.status === 401 && retry) { await refresh(); return rest(method, path, { body, prefer, count }, false); }
     const text = await r.text();
     let j = null;
     try { j = text ? JSON.parse(text) : null; } catch (e) { j = null; }
@@ -97,7 +118,20 @@
       if ((j?.code === 'PGRST204' || j?.code === '42703') && /archived_at/.test(j?.message || '')) msg = '資料表還沒有「封存」欄位，請先在 Supabase 執行 supabase/003_tasks_archived_at.sql。';
       throw new ApiError(msg, r.status, j?.code);
     }
+    if (count) { const m = /\/(\d+)$/.exec(r.headers.get('content-range') || ''); return { rows: j || [], total: m ? Number(m[1]) : null }; }
     return j;
+  }
+  /** 讀取全部資料列：Supabase 每次最多回傳 1000 筆（Max Rows），超過時分批讀到完為止 */
+  async function restAll(path) {
+    const PAGE = 1000, sep = path.includes('?') ? '&' : '?';
+    const all = []; let total = Infinity;
+    while (all.length < total) {
+      const { rows, total: t } = await rest('GET', `${path}${sep}limit=${PAGE}&offset=${all.length}`, { count: true });
+      if (t != null) total = t;
+      if (!rows.length) break;
+      all.push(...rows);
+    }
+    return all;
   }
   const inList = ids => 'in.(' + ids.map(encodeURIComponent).join(',') + ')';
   const iso = ms => (ms == null ? null : new Date(ms).toISOString());
@@ -154,7 +188,7 @@
     /** 讀取全部資料；新使用者第一次登入時，建立預設層級與個人設定 */
     async loadAll() {
       const [taskRows, tierRows, setRows] = await Promise.all([
-        rest('GET', '/tasks?select=*,subtasks(*)&order=created_at.asc'),
+        restAll('/tasks?select=*,subtasks(*)&order=created_at.asc,id.asc'),
         rest('GET', '/tiers?select=*'),
         rest('GET', '/user_settings?select=*'),
       ]);
@@ -163,7 +197,7 @@
       try {
         [labelRows, linkRows] = await Promise.all([
           rest('GET', '/labels?select=*&order=sort_order.asc,created_at.asc'),
-          rest('GET', '/task_labels?select=task_id,label_id'),
+          restAll('/task_labels?select=task_id,label_id&order=task_id.asc,label_id.asc'),
         ]);
       } catch (e) {
         if (e.needsLogin || !(e.status >= 400 && e.status < 500)) throw e;
