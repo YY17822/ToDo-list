@@ -421,6 +421,7 @@ h1{padding-top:.25em}
 .lg{display:inline-flex;align-items:center;gap:6px}
 .lg.lg-due::before{content:"";width:8px;height:8px;border-radius:50%;background:#EE9A2A}
 .lg.lg-done::before{content:"✓";font-size:11px;font-weight:700;color:#3E9B6B}
+.lg.lg-sub::before{content:"";width:3px;height:12px;border-radius:1px;background:var(--muted)}
 .month{border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--surface-solid)}
 .mhead,.mgrid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
 .mhead span{font-size:12px;color:var(--muted);padding:6px 8px;border-bottom:1px solid var(--line)}
@@ -440,6 +441,9 @@ h1{padding-top:.25em}
 .ci.k-done::before{content:"✓ ";font-weight:700}
 .ci .par{opacity:.7}
 .ci:hover{filter:brightness(.96);outline:1px solid color-mix(in srgb,var(--c,#3E9B6B) 50%,transparent)}
+/* 子項目：不填底色，只留左邊色條，和實心的大項目區分 */
+.ci.is-sub{background:transparent;border-left:3px solid var(--c);border-radius:0 4px 4px 0;padding-left:5px}
+.ci.is-sub.k-done{--c:#3E9B6B;background:transparent}
 .more{font-size:11px;color:var(--muted);padding-left:4px}
 @media (max-width:640px){
   .mcell{min-height:64px;padding:3px}
@@ -447,6 +451,7 @@ h1{padding-top:.25em}
   .mcell .ci.k-due{background:var(--c)}
   .mcell .ci.k-done{background:#3E9B6B}
   .mcell .ci.k-done::before{content:none}
+  .mcell .ci.is-sub,.mcell .ci.is-sub.k-done{width:8px;margin:1px;padding:0;border-radius:50%;background:transparent;border:1.5px solid var(--c)} /* 子項目：空心圓 */
   .mcell .more{font-size:10px}
 }
 .dayd{background:var(--surface-solid);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;display:flex;flex-direction:column;gap:10px}
@@ -660,7 +665,7 @@ html[data-ui="tech-dark"] .s-done{color:#7FD3A4}
         <button type="button" data-cal-mode="month">月</button><button type="button" data-cal-mode="week">週</button>
       </div>
     </div>
-    <div class="cal-legend"><span class="lg lg-due">到期</span><span class="lg lg-done">完成</span></div>
+    <div class="cal-legend"><span class="lg lg-due">到期</span><span class="lg lg-done">完成</span><span class="lg lg-sub">子項目</span></div>
     <div id="cal-body"></div>
   </section>
   </div>
@@ -968,7 +973,7 @@ function render(){
 
   doneArea.sort((a,b)=>(b.doneAt||0)-(a.doneAt||0));archived.sort((a,b)=>(b.doneAt||0)-(a.doneAt||0));
   $('#done-count').textContent=doneArea.length;
-  $('#done-list').innerHTML=(doneArea.length?doneArea.map(doneItemHTML).join('')
+  $('#done-list').innerHTML=(doneArea.length?doneArea.map(t=>doneItemHTML(t)).join('')
     :`<div class="empty-note">最近 ${DONE_AREA_DAYS} 天完成的事項會集中在這裡。</div>`)
     +(archived.length?`<button class="archived-toggle" type="button" data-act="toggleArchived">${ui.showArchived?'收起已封存的事項':`顯示已封存的 ${archived.length} 筆`}</button>`
       +(ui.showArchived?archived.map(t=>doneItemHTML(t,true)).join(''):'')
@@ -1035,7 +1040,7 @@ function calIndex(){
   for(const v of m.values())v.done.sort((a,b)=>a.at-b.at);
   return m;
 }
-const ciHTML=(it,kind)=>`<span class="ci k-${kind}" role="button" tabindex="0" data-task="${it.task}" ${it.sub?`data-sub="${it.sub}"`:''} ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''} title="${esc((it.parent?it.parent+' › ':'')+it.title)}">${esc(it.title)}</span>`;
+const ciHTML=(it,kind)=>`<span class="ci k-${kind}${it.sub?' is-sub':''}" role="button" tabindex="0" data-task="${it.task}" ${it.sub?`data-sub="${it.sub}"`:''} ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''} title="${esc((it.parent?it.parent+' › ':'')+it.title)}">${esc(it.title)}</span>`;
 const dItemHTML=(it,kind)=>`<button class="ditem2 k-${kind}" type="button" data-task="${it.task}" ${it.sub?`data-sub="${it.sub}"`:''} ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''}>
   <span class="dot"></span><span class="t">${it.parent?`<span class="par">${esc(it.parent)} › </span>`:''}${esc(it.title)}</span>
   <span class="st">${kind==='due'?dayText(daysLeft(it.due)):'完成'}</span></button>`;
