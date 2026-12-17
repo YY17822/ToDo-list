@@ -566,6 +566,27 @@ html[data-ui="tech-dark"] .s-done{color:#7FD3A4}
 .lrow .x:disabled{opacity:.3;cursor:default}
 .lrow .x.del:hover{color:var(--danger)}
 .lrow.confirm .x.del{color:var(--danger);font-size:12px;font-weight:600}
+/* ---------- 重複事項 ---------- */
+:root{--rep:#6B5BD2}
+.sel-in{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:5px 8px;font-size:13px;color:var(--fg)}
+html[data-ui="tech-dark"] .sel-in{background:var(--sunk)}
+.quick #add-rep-btn[aria-pressed="true"]{color:var(--rep);border-color:var(--rep);background:color-mix(in srgb,var(--rep) 12%,transparent)}
+.add.repeating #add-due,.add.repeating #quick [data-q]{display:none}
+.rep-box{flex-basis:100%;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)}
+.add .rep-box{padding:8px 4px 2px;border-top:1px dashed var(--line)}
+.rep-fields{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.rep-fields label{display:inline-flex;gap:6px;align-items:center}
+.rep-sum{font-size:12px;color:var(--rep)}
+.rep-sum.bad{color:var(--danger)}
+.rep-actions{display:flex;gap:8px;flex-wrap:wrap}
+.rep-tag{font-size:11px;color:var(--rep);border:1px solid color-mix(in srgb,var(--rep) 45%,transparent);border-radius:999px;padding:0 6px;margin-left:6px;white-space:nowrap}
+.task.series .rep-ico{width:22px;text-align:center;font-size:14px}
+.task.series.ended{opacity:.6}
+.stpl{display:flex;flex-direction:column;gap:6px}
+.stpl-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.stpl-row .text-in{flex:1 1 180px;width:auto;min-width:0}
+.stpl-row .text-in.off{flex:0 0 84px}
+.btn.danger.confirm{background:var(--danger);color:#fff}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
@@ -637,8 +658,10 @@ html[data-ui="tech-dark"] .s-done{color:#7FD3A4}
       <button type="button" data-q="0">今天</button><button type="button" data-q="1">明天</button>
       <button type="button" data-q="3">+3天</button><button type="button" data-q="7">+7天</button>
       <button type="button" data-q="">無期限</button>
+      <button type="button" id="add-rep-btn" aria-pressed="false" title="設定為重複事項（每天／每週／每月）">🔁 重複</button>
     </div>
     <button class="btn primary" type="submit">新增</button>
+    <div class="rep-box" id="add-rep" data-rep-host="add" hidden></div>
   </form>
 
   <main id="groups" class="groups"></main>
@@ -697,6 +720,9 @@ html[data-ui="tech-dark"] .s-done{color:#7FD3A4}
         <label><input type="radio" name="groupBy" value="self" id="gb-self"> <span>只看母任務自己的到期日</span></label>
       </div>
     </div>
+    <div class="field" id="lead-field"><label for="lead-days">重複事項提前幾天出現在清單上</label>
+      <div class="frow" style="align-items:center"><input class="text-in" type="number" id="lead-days" min="0" max="30" step="1" style="width:90px"><span class="hint">天（0 = 到期當天才出現；更遠的只在月曆和「重複事項」區塊看得到）</span></div>
+    </div>
     <p class="err" id="tier-err" hidden></p>
   </div>
   <footer>
@@ -746,8 +772,8 @@ const dayText=d=>d==null?'無期限':d<0?`逾期 ${-d} 天`:d===0?'今天':d===1
 
 /* ---------- 資料：全部來自雲端（透過 api.js），畫面只保留目前這一份在記憶體 ---------- */
 const API=window.TodoAPI;
-const emptySettings=()=>({tiers:[],groupBy:'earliest',ui:null,userId:null});
-let state={tasks:[],settings:emptySettings(),loaded:false,labels:[],labelsReady:false};
+const emptySettings=()=>({tiers:[],groupBy:'earliest',ui:null,userId:null,leadDays:3});
+let state={tasks:[],settings:emptySettings(),loaded:false,labels:[],labelsReady:false,series:[],seriesReady:false};
 const ui={open:new Set(),subNote:new Set(),doneOpen:new Set(),lastDay:todayStr(),hl:new Set(),showArchived:false,
   cal:{mode:'month',anchor:todayStr(),sel:todayStr()}};
 /* 封存規則：完成的事項在組別裡最多留到隔天；已完成區只顯示最近 7 天；更早的自動封存。
@@ -787,7 +813,7 @@ function reload(){
   loading=(async()=>{
     try{
       const d=await API.loadAll();
-      state.tasks=d.tasks;state.settings=d.settings;state.labels=d.labels||[];state.labelsReady=!!d.labelsReady;state.loaded=true;
+      state.tasks=d.tasks;state.settings=d.settings;state.labels=d.labels||[];state.labelsReady=!!d.labelsReady;state.series=d.series||[];state.seriesReady=!!d.seriesReady;state.loaded=true;
       $('#banner').innerHTML='';applyUI();render();setSync('ok');
     }catch(e){
       if(e.needsLogin){showLogin(e.message);return}
@@ -801,7 +827,7 @@ function reload(){
 
 /* 登入／登出畫面切換 */
 function showLogin(msg){
-  state={tasks:[],settings:emptySettings(),loaded:false,labels:[],labelsReady:false};
+  state={tasks:[],settings:emptySettings(),loaded:false,labels:[],labelsReady:false,series:[],seriesReady:false};
   render(); // 清掉畫面上的資料
   $('#app').hidden=true;$('#login').hidden=false;
   const err=$('#li-err');err.hidden=!msg;err.textContent=msg||'';
@@ -817,7 +843,7 @@ $('#loginform').addEventListener('submit',async e=>{
   catch(x){err.textContent=x.message;err.hidden=false}
   finally{btn.disabled=false;btn.textContent='登入'}
 });
-$('#btn-logout').addEventListener('click',async()=>{flushAllWrites();await writeQueue;await API.signOut();ui.open.clear();ui.doneOpen.clear();showLogin()});
+$('#btn-logout').addEventListener('click',async()=>{flushAllWrites();await writeQueue;await API.signOut();ui.open.clear();ui.doneOpen.clear();ui.repDrafts.clear();ui.srOpen.clear();drawAddRep();showLogin()});
 
 /* ---------- tiers ---------- */
 const sortedTiers=(tiers=state.settings.tiers)=>[...tiers].sort((a,b)=>(a.max==null?1e9:a.max)-(b.max==null?1e9:b.max));
@@ -848,6 +874,7 @@ function taskHTML(t){
   const open=ui.open.has(t.id), d=daysLeft(t.due);
   const doneSubs=t.subs.filter(s=>s.done).length;
   const meta=[];
+  if(t.seriesId){const sr=seriesById(t.seriesId);meta.push('🔁 '+(sr?ruleText(sr):'重複'))}
   if(t.subs.length)meta.push(`子任務 ${doneSubs}/${t.subs.length}`);
   if(t.note)meta.push('有備註');
   let h=`<article class="task${t.done?' done':''}${open?' open':''}${ui.hl.has(t.id)?' hl':''}" data-id="${t.id}">
@@ -926,6 +953,7 @@ function editFieldsHTML(t,withTitle){
         ${t.done?`<div class="field"><label for="tdd-${t.id}">完成日期</label><input type="date" class="date-in" id="tdd-${t.id}" data-f="doneDate" value="${t.doneAt?ymd(new Date(t.doneAt)):''}" max="${todayStr()}"></div>`:''}
       </div>
       ${labelRowHTML(t)}
+      ${repRowHTML(t)}
       <div class="field"><label for="tn-${t.id}">備註</label><textarea id="tn-${t.id}" data-f="note" placeholder="可留空">${esc(t.note)}</textarea></div>
       <div class="field"><span class="lbl">子任務</span>
         <div class="sublist">${t.subs.map(s=>subHTML(t,s)).join('')||'<div class="empty-note">還沒有子任務</div>'}</div>
@@ -954,7 +982,7 @@ function render(){
   for(const t of live){const tier=tierFor(daysLeft(groupDate(t)));
     if(t.done&&t.archivedAt)archived.push(t);
     else if(t.done&&(tier.hideDone||(t.doneAt||0)<keepFrom))((t.doneAt||0)>=areaFrom?doneArea:archived).push(t);
-    else buckets.get(tier.id).push(t);}
+    else if(!hiddenFuture(t))buckets.get(tier.id).push(t);}
   const byDate=(a,b)=>(a.done-b.done)||((groupDate(a)||'9999')<(groupDate(b)||'9999')?-1:(groupDate(a)||'9999')>(groupDate(b)||'9999')?1:a.created-b.created);
   const st=sortedTiers();
   $('#groups').innerHTML=tiers.map(tier=>{
@@ -965,7 +993,7 @@ function render(){
       <div class="ghead"><h2>${esc(tier.name)}</h2><span class="range">${esc(range)}</span><span class="count">${undone}</span>
       <button class="hide" type="button" data-act="hideToggle" aria-pressed="${tier.hideDone}" title="切換：完成的項目要留在這組（隔天後自動移到已完成區），還是立刻移到已完成區">${tier.hideDone?'完成後移到已完成':'完成後留在清單'}</button></div>
       ${items.length?`<div class="list">${items.map(taskHTML).join('')}</div>`:''}
-    </section>`}).join('');
+    </section>`}).join('')+seriesBlockHTML();
 
   // summary chips (undone only)
   $('#summary').innerHTML=tiers.map(tier=>{const n=buckets.get(tier.id).filter(t=>!t.done).length;return n?`<span class="chip" style="--c:${tier.color}">${esc(tier.name)} <b>${n}</b></span>`:''}).join('')
@@ -1031,8 +1059,8 @@ function isoWeek(s){const d=parse(s);const t=new Date(Date.UTC(d.getFullYear(),d
 function calIndex(){
   const m=new Map();const at=day=>{if(!m.has(day))m.set(day,{due:[],done:[]});return m.get(day)};
   for(const t of state.tasks){if(t.trashed)continue;
-    if(t.done&&t.doneAt)at(dayOf(t.doneAt)).done.push({task:t.id,title:t.title,at:t.doneAt});
-    else if(!t.done&&t.due)at(t.due).due.push({task:t.id,title:t.title,due:t.due});
+    if(t.done&&t.doneAt)at(dayOf(t.doneAt)).done.push({task:t.id,title:t.title,at:t.doneAt,rep:!!t.seriesId});
+    else if(!t.done&&t.due)at(t.due).due.push({task:t.id,title:t.title,due:t.due,rep:!!t.seriesId});
     for(const s of t.subs){
       if(s.done&&s.doneAt)at(dayOf(s.doneAt)).done.push({task:t.id,sub:s.id,title:s.title,parent:t.title,at:s.doneAt});
       else if(!s.done&&!t.done&&s.due)at(s.due).due.push({task:t.id,sub:s.id,title:s.title,parent:t.title,due:s.due});
@@ -1042,7 +1070,7 @@ function calIndex(){
 }
 const ciHTML=(it,kind)=>`<span class="ci k-${kind}${it.sub?' is-sub':''}" role="button" tabindex="0" data-task="${it.task}" ${it.sub?`data-sub="${it.sub}"`:''} ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''} title="${esc((it.parent?it.parent+' › ':'')+it.title)}">${esc(it.title)}</span>`;
 const dItemHTML=(it,kind)=>`<button class="ditem2 k-${kind}" type="button" data-task="${it.task}" ${it.sub?`data-sub="${it.sub}"`:''} ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''}>
-  <span class="dot"></span><span class="t">${it.parent?`<span class="par">${esc(it.parent)} › </span>`:''}${esc(it.title)}</span>
+  <span class="dot"></span><span class="t">${it.parent?`<span class="par">${esc(it.parent)} › </span>`:''}${esc(it.title)}${it.rep?'<span class="rep-tag">重複</span>':''}</span>
   <span class="st">${kind==='due'?dayText(daysLeft(it.due)):'完成'}</span></button>`;
 
 function renderCal(){
@@ -1543,6 +1571,7 @@ $('#label-save').addEventListener('click',()=>{
   const names=ldraft.map(l=>l.name);if(new Set(names).size!==names.length){err.textContent='有兩個標籤名稱相同，請改成不同的名稱。';err.hidden=false;return}
   const prev=state.labels,next=ldraft.map(l=>({...l})),keep=new Set(next.map(l=>l.id));
   state.labels=next;state.tasks.forEach(t=>{if(t.labels)t.labels=t.labels.filter(id=>keep.has(id))});
+  state.series.forEach(x=>{x.labels=x.labels.filter(id=>keep.has(id))});
   ui.search.labels=ui.search.labels.filter(id=>keep.has(id));
   ldraft=null;dlgL.close();render();
   persist(()=>API.saveLabels(next,prev),'標籤儲存失敗').then(ok=>{if(ok)toast('標籤已儲存')});
@@ -1552,6 +1581,221 @@ $('#label-save').addEventListener('click',()=>{
 let toastTimer=null,undoFn=null;
 function toast(msg,undo){$('#toast-msg').textContent=msg;undoFn=undo||null;$('#toast-undo').hidden=!undo;$('#toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{$('#toast').hidden=true;undoFn=null},4500)}
 $('#toast-undo').addEventListener('click',()=>{if(undoFn)undoFn();$('#toast').hidden=true;undoFn=null});
+
+/* =====================================================================
+   重複事項：每天／每週固定星期幾／每月固定幾號，必須設定截止日（最長半年）
+   - 建立時把開始到截止之間的每一次都產生成一筆任務（task.seriesId 指向規則）
+   - 每一次可以各自打勾、改內容；只有「提前 N 天以內」的那幾次會出現在上方的層級，
+     更遠的只在月曆和「重複事項」區塊看得到；錯過的留在「已逾期」
+   - 修改規則：已完成的、今天以前的都不動，今天以後未完成的依新設定重新產生
+   ===================================================================== */
+ui.repDrafts=new Map(); // 編輯中的重複設定：'add'（新增區）、't:<任務id>'（設為重複）、's:<規則id>'（修改規則）
+ui.srOpen=new Set();     // 展開中的重複事項
+const seriesById=id=>state.series.find(x=>x.id===id);
+const daysBetween=(a,b)=>Math.round((parse(b)-parse(a))/DAY);
+const maxEnd=start=>{const d=parse(start),day=d.getDate();d.setMonth(d.getMonth()+6);if(d.getDate()!==day)d.setDate(0);const e=ymd(d),cap=plusDays(start,186);return e<cap?e:cap};
+const lastDayOf=d=>new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
+function ruleText(r){return r.unit==='day'?'每天':r.unit==='week'?`每週${WD[r.weekday]}`:`每月 ${r.monthDay} 號`}
+/* 開始到截止之間符合規則的每一天（from：只算這天以後） */
+function seriesDates(r,from){
+  const out=[];if(!r.start||!r.end)return out;
+  for(let d=from&&from>r.start?from:r.start,i=0;d<=r.end&&i<400;d=plusDays(d,1),i++){const x=parse(d);
+    if(r.unit==='day'||(r.unit==='week'&&x.getDay()===r.weekday)||(r.unit==='month'&&x.getDate()===Math.min(r.monthDay,lastDayOf(x))))out.push(d)}
+  return out;
+}
+function repError(r,isNew){
+  if(!r.start)return '請選擇開始日期。';
+  if(isNew&&r.start<todayStr())return '開始日期不能早於今天。';
+  if(!r.end)return '重複事項一定要設定截止日期。';
+  if(r.end<r.start)return '截止日期不能早於開始日期。';
+  if(r.end>maxEnd(r.start))return `截止日期最多到開始後半年（${mdw(maxEnd(r.start))}）。`;
+  if(!seriesDates(r).length)return '這段期間沒有符合的日期。';
+  return '';
+}
+const newRepDraft=start=>{const d=parse(start);return {unit:'week',weekday:d.getDay(),monthDay:d.getDate(),start,end:''}};
+/* 重複設定的欄位（新增區、設為重複、修改規則共用） */
+function repFieldsHTML(key){
+  const r=ui.repDrafts.get(key);if(!r)return '';const id=key.replace(/[^\w-]/g,'-'),isNew=!key.startsWith('s:'),bad=repError(r,isNew);
+  return `<label>方式 <select class="sel-in" id="rp-${id}-unit" data-rk="unit">${[['day','每天'],['week','每週'],['month','每月']].map(([v,x])=>`<option value="${v}"${r.unit===v?' selected':''}>${x}</option>`).join('')}</select></label>
+    ${r.unit==='week'?`<label><select class="sel-in" id="rp-${id}-wd" data-rk="weekday" aria-label="星期幾">${[...WD].map((c,i)=>`<option value="${i}"${r.weekday===i?' selected':''}>星期${c}</option>`).join('')}</select></label>`:''}
+    ${r.unit==='month'?`<label><select class="sel-in" id="rp-${id}-md" data-rk="monthDay" aria-label="每月幾號">${Array.from({length:31},(_,i)=>`<option value="${i+1}"${r.monthDay===i+1?' selected':''}>${i+1} 號</option>`).join('')}</select></label>`:''}
+    <label>開始 <input type="date" class="date-in" id="rp-${id}-start" data-rk="start" value="${r.start||''}"${isNew?` min="${todayStr()}"`:''}></label>
+    <label>截止 <input type="date" class="date-in" id="rp-${id}-end" data-rk="end" value="${r.end||''}" min="${r.start||''}" max="${r.start?maxEnd(r.start):''}"></label>
+    <span class="rep-sum${bad?' bad':''}">${bad||`${ruleText(r)}，共 ${seriesDates(r).length} 次`}</span>`;
+}
+function redrawRep(host){
+  const f=host.querySelector('.rep-fields');if(!f)return;const ae=document.activeElement&&document.activeElement.id;
+  f.innerHTML=repFieldsHTML(host.dataset.repHost);if(ae)document.getElementById(ae)?.focus();
+  const er=host.querySelector('.err');if(er)er.hidden=true;
+}
+document.addEventListener('change',e=>{
+  const el=e.target;if(!el.dataset||!el.dataset.rk)return;const host=el.closest('[data-rep-host]');if(!host)return;
+  const r=ui.repDrafts.get(host.dataset.repHost);if(!r)return;const k=el.dataset.rk;
+  r[k]=k==='weekday'||k==='monthDay'?Number(el.value):el.value;
+  redrawRep(host);
+});
+/* 新增區的「重複」 */
+function drawAddRep(){
+  const on=ui.repDrafts.has('add'),box=$('#add-rep');
+  $('#add-rep-btn').setAttribute('aria-pressed',on);$('#addform').classList.toggle('repeating',on);box.hidden=!on;
+  box.innerHTML=on?`<div class="rep-fields">${repFieldsHTML('add')}</div><p class="err" hidden></p>`:'';
+}
+$('#add-rep-btn').addEventListener('click',()=>{
+  if(!state.loaded)return;
+  if(!state.seriesReady){toast('重複事項需要先在 Supabase 執行 supabase/005_recurring.sql。');return}
+  if(ui.repDrafts.has('add'))ui.repDrafts.delete('add');
+  else{const d=$('#add-due').value;ui.repDrafts.set('add',newRepDraft(d&&d>todayStr()?d:todayStr()))}
+  drawAddRep();
+});
+/* 任務詳細區：設為重複／顯示屬於哪個重複事項 */
+function repRowHTML(t){
+  if(!state.seriesReady)return '';
+  if(t.seriesId){const sr=seriesById(t.seriesId);if(!sr)return '';
+    return `<div class="field"><span class="lbl">重複</span><div class="hint">🔁 ${esc(ruleText(sr))}，${mdw(sr.start)}–${mdw(sr.end)}。這是其中一次，修改只影響這一次。<button class="mini" type="button" data-act="gotoSeries">修改重複規則</button></div></div>`}
+  if(t.done)return '';
+  const key='t:'+t.id;
+  if(!ui.repDrafts.has(key))return `<div class="field"><span class="lbl">重複</span><div><button class="btn" type="button" data-act="repOpen">🔁 設為重複…</button></div></div>`;
+  return `<div class="field"><span class="lbl">重複</span><div class="rep-box" data-rep-host="${key}">
+    <div class="rep-fields">${repFieldsHTML(key)}</div>
+    <p class="hint">這個任務會變成第一次，之後的每一次會複製標題、備註、標籤和子任務（子任務重設為未完成，到期日跟著平移）。</p>
+    <p class="err" hidden></p>
+    <div class="rep-actions"><button class="btn primary" type="button" data-act="repCreate">建立重複事項</button><button class="btn" type="button" data-act="repCancel">取消</button></div></div></div>`;
+}
+/* 產生某一次 */
+function makeOccurrence(sr,due){
+  return {id:API.newId(),title:sr.title,due,note:sr.note||'',done:false,doneAt:null,archivedAt:null,trashed:false,trashedAt:null,created:Date.now(),seriesId:sr.id,
+    labels:sr.labels.filter(id=>labelById(id)),
+    subs:sr.subs.map((x,j)=>({id:API.newId(),title:x.title,due:x.offset==null?null:plusDays(due,x.offset),note:x.note||'',done:false,doneAt:null,sortOrder:j+1}))};
+}
+/* 建立重複事項。orig：從既有任務設定時，這個任務會變成第一次（保留它的進度） */
+function createSeries(src,r,orig){
+  const base=src.base||r.start;
+  const sr={id:API.newId(),title:src.title,note:src.note||'',unit:r.unit,weekday:r.unit==='week'?r.weekday:null,monthDay:r.unit==='month'?r.monthDay:null,
+    start:r.start,end:r.end,created:Date.now(),labels:(src.labels||[]).filter(id=>labelById(id)),
+    subs:(src.subs||[]).map(x=>({id:API.newId(),title:x.title,note:x.note||'',offset:x.due?daysBetween(base,x.due):null}))};
+  const dates=seriesDates(sr);let rest=dates,subPatches=[];
+  if(orig){
+    const d0=dates[0];rest=dates.slice(1);
+    orig.subs.forEach((x,i)=>{const off=sr.subs[i].offset;if(off!=null){const nd=plusDays(d0,off);if(nd!==x.due){x.due=nd;subPatches.push(x)}}});
+    orig.due=d0;orig.seriesId=sr.id;
+  }
+  const occ=rest.map(d=>makeOccurrence(sr,d));
+  state.series.push(sr);state.tasks.push(...occ);render();
+  persist(async()=>{
+    await API.createSeries(sr);
+    if(orig){await API.updateTask(orig.id,{due:orig.due,seriesId:sr.id});for(const x of subPatches)await API.updateSub(x.id,{due:x.due})}
+    await API.createTasks(occ);
+  },'重複事項建立失敗').then(ok=>{if(ok)toast(`已建立重複事項「${sr.title}」：${ruleText(sr)}，共 ${dates.length} 次`)});
+}
+/* 只有提前 N 天以內的那幾次才出現在層級上；正在檢視的那一筆（從月曆或搜尋點進來）例外 */
+function hiddenFuture(t){
+  if(t.done||!t.seriesId||!t.due||!state.seriesReady)return false;
+  if(ui.target&&ui.target.id===t.id)return false;
+  return daysLeft(t.due)>(state.settings.leadDays??3);
+}
+/* 「重複事項」區塊 */
+function seriesInfo(sr){
+  const occ=state.tasks.filter(t=>t.seriesId===sr.id&&!t.trashed);
+  const next=occ.filter(t=>!t.done&&t.due).sort((a,b)=>a.due<b.due?-1:a.due>b.due?1:0)[0]||null;
+  return {total:occ.length,done:occ.filter(t=>t.done).length,next,ended:!next&&sr.end<todayStr()};
+}
+function seriesBlockHTML(){
+  if(!state.seriesReady||!state.series.length)return '';
+  const list=state.series.map(sr=>({sr,...seriesInfo(sr)}))
+    .sort((a,b)=>(a.ended-b.ended)||((a.next?.due||'9999')<(b.next?.due||'9999')?-1:1));
+  const active=list.filter(x=>!x.ended).length,lead=state.settings.leadDays??3;
+  return `<section class="group" style="--c:#6B5BD2" data-series-block>
+    <div class="ghead"><h2>重複事項</h2><span class="range">${lead?`${lead} 天內`:'當天'}到期的那一次會出現在上方的層級</span><span class="count">${active}</span></div>
+    <div class="list">${list.map(seriesHTML).join('')}</div></section>`;
+}
+function seriesHTML({sr,total,done,next,ended}){
+  const open=ui.srOpen.has(sr.id),d=next?daysLeft(next.due):null;
+  let h=`<article class="task series${open?' open':''}${ended?' ended':''}" data-series="${sr.id}">
+    <div class="row" data-sact="toggle" role="button" tabindex="0" aria-expanded="${open}" title="點一下展開以修改規則">
+      <span class="rep-ico" aria-hidden="true">🔁</span>
+      <div class="ttl"><span class="ttl-text">${esc(sr.title)}${dotsHTML(sr)}</span><span class="ttl-meta">${esc(ruleText(sr))} · ${mdw(sr.start)}–${mdw(sr.end)} · 完成 ${done}/${total}${ended?' · 已結束':''}</span></div>
+      <span class="due">${next?`<span class="pill" style="--c:${colorFor(d)}">${dayText(d)}</span><span class="dstr mono">下次 ${shortDate(next.due)}</span>`:''}</span>
+    </div>`;
+  if(open){const key='s:'+sr.id,r=ui.repDrafts.get(key);if(r){const id=sr.id;
+    h+=`<div class="detail">
+      <div class="field"><label for="sk-t-${id}">標題</label><input class="text-in" id="sk-t-${id}" data-sk="title" value="${esc(r.title)}"></div>
+      <div class="field"><span class="lbl">重複規則</span><div class="rep-box" data-rep-host="${key}"><div class="rep-fields">${repFieldsHTML(key)}</div></div></div>
+      ${state.labelsReady&&state.labels.length?`<div class="field"><span class="lbl">標籤</span><div class="chips lchips">${state.labels.map(l=>`<button type="button" class="lpick" data-slabel="${l.id}" aria-pressed="${r.labels.includes(l.id)}" style="--c:${l.color}"><span class="tdot"></span>${esc(l.name)}</button>`).join('')}</div></div>`:''}
+      <div class="field"><label for="sk-n-${id}">備註</label><textarea id="sk-n-${id}" data-sk="note" placeholder="每一次都會帶入這段備註">${esc(r.note)}</textarea></div>
+      <div class="field"><span class="lbl">子任務範本（每一次都會複製一份；天數是相對那一次的到期日，-2 = 提前兩天，空白 = 無期限）</span>
+        <div class="stpl">${r.subs.map(x=>`<div class="stpl-row" data-stpl="${x.id}"><input class="text-in" id="sk-st-${x.id}" data-sk="subTitle" value="${esc(x.title)}" aria-label="子任務標題"><input class="text-in off" type="number" step="1" id="sk-so-${x.id}" data-sk="subOffset" value="${x.offset??''}" placeholder="天數" aria-label="相對天數"><button class="mini" type="button" data-sact="subDel">刪除</button></div>`).join('')||'<div class="empty-note">沒有子任務</div>'}</div>
+        <div class="addsub"><input class="text-in" id="sk-add-${id}" placeholder="新增子任務範本，按 Enter 送出" data-saddsub><button class="btn" type="button" data-sact="subAdd">新增</button></div>
+      </div>
+      <p class="hint">儲存後，今天以後尚未完成的每一次會依新的設定重新產生；已完成的和今天以前的不會變動。</p>
+      <p class="err" hidden></p>
+      <div class="dfoot"><button class="btn danger${ui.srStop===sr.id?' confirm':''}" type="button" data-sact="stop">${ui.srStop===sr.id?'確定停止？再按一次':ended?'移除這個重複事項':'停止重複'}</button>
+        <span class="rep-actions"><button class="btn" type="button" data-sact="toggle">取消</button><button class="btn primary" type="button" data-sact="save">儲存</button></span></div>
+    </div>`}}
+  return h+'</article>';
+}
+function openSeries(id,scroll){
+  const sr=seriesById(id);if(!sr)return;
+  ui.srOpen.add(id);ui.repDrafts.set('s:'+id,{unit:sr.unit,weekday:sr.weekday??parse(sr.start).getDay(),monthDay:sr.monthDay??parse(sr.start).getDate(),start:sr.start,end:sr.end,
+    title:sr.title,note:sr.note,labels:[...sr.labels],subs:sr.subs.map(x=>({...x}))});
+  if(effView()==='cal')setView('list');
+  render();
+  if(scroll){const el=document.querySelector(`[data-series="${id}"]`);if(el){el.scrollIntoView({block:'center'});el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash')}}
+}
+function closeSeries(id){ui.srOpen.delete(id);ui.repDrafts.delete('s:'+id);if(ui.srStop===id)ui.srStop=null;render()}
+$('#groups').addEventListener('input',e=>{
+  const el=e.target,k=el.dataset.sk;if(!k)return;const host=el.closest('[data-series]');if(!host)return;
+  const r=ui.repDrafts.get('s:'+host.dataset.series);if(!r)return;
+  if(k==='title'||k==='note')r[k]=el.value;
+  else{const x=r.subs.find(y=>y.id===el.closest('[data-stpl]').dataset.stpl);if(!x)return;
+    if(k==='subTitle')x.title=el.value;else{const v=el.value.trim();x.offset=v===''||!Number.isFinite(Number(v))?null:Math.trunc(Number(v))}}
+});
+function addTplSub(host){
+  const r=ui.repDrafts.get('s:'+host.dataset.series),inp=host.querySelector('[data-saddsub]');if(!r||!inp)return;
+  const v=inp.value.trim();if(!v){inp.focus();return}
+  r.subs.push({id:API.newId(),title:v,note:'',offset:0});render();document.getElementById(inp.id)?.focus();
+}
+$('#groups').addEventListener('keydown',e=>{
+  if(e.isComposing||e.keyCode===229)return;
+  if(e.key==='Enter'&&e.target.matches('[data-saddsub]')){e.preventDefault();addTplSub(e.target.closest('[data-series]'))}
+  else if((e.key==='Enter'||e.key===' ')&&e.target.matches('.task.series>.row')){e.preventDefault();e.target.click()}
+});
+$('#groups').addEventListener('click',e=>{
+  const host=e.target.closest('[data-series]');if(!host)return;const id=host.dataset.series,sr=seriesById(id);if(!sr)return;
+  const lb=e.target.closest('[data-slabel]');
+  if(lb){const r=ui.repDrafts.get('s:'+id);if(!r)return;const L=lb.dataset.slabel;r.labels=r.labels.includes(L)?r.labels.filter(x=>x!==L):[...r.labels,L];render();return}
+  const b=e.target.closest('[data-sact]');if(!b)return;const act=b.dataset.sact;
+  if(act!=='stop'&&ui.srStop===id)ui.srStop=null;
+  if(act==='toggle'){ui.srOpen.has(id)?closeSeries(id):openSeries(id);return}
+  if(act==='subAdd'){addTplSub(host);return}
+  if(act==='subDel'){const r=ui.repDrafts.get('s:'+id);const sid=b.closest('[data-stpl]').dataset.stpl;r.subs=r.subs.filter(x=>x.id!==sid);render();return}
+  if(act==='stop'){if(ui.srStop!==id){ui.srStop=id;render();return}stopSeries(sr);return}
+  if(act==='save')saveSeries(sr,host);
+});
+function saveSeries(sr,host){
+  const r=ui.repDrafts.get('s:'+sr.id);if(!r)return;const er=host.querySelector('.detail>.err');
+  const title=r.title.trim(),bad=!title?'請輸入標題。':repError(r);
+  if(bad){er.textContent=bad;er.hidden=false;return}
+  const next={...sr,title,note:r.note,unit:r.unit,weekday:r.unit==='week'?r.weekday:null,monthDay:r.unit==='month'?r.monthDay:null,start:r.start,end:r.end,
+    labels:r.labels.filter(id=>labelById(id)),subs:r.subs.filter(x=>x.title.trim()).map(x=>({...x,title:x.title.trim()}))};
+  const today=todayStr(),from=next.start>today?next.start:today;
+  const removed=state.tasks.filter(t=>t.seriesId===sr.id&&!t.done&&t.due>=today);
+  state.tasks=state.tasks.filter(t=>!removed.includes(t));
+  const keep=new Set(state.tasks.filter(t=>t.seriesId===sr.id).map(t=>t.due));
+  const occ=seriesDates(next,from).filter(d=>!keep.has(d)).map(d=>makeOccurrence(next,d));
+  Object.assign(sr,next);state.tasks.push(...occ);
+  ui.srOpen.delete(sr.id);ui.repDrafts.delete('s:'+sr.id);render();
+  persist(async()=>{await API.updateSeries(sr);await API.saveSeriesTemplate(sr);await API.deleteUndoneOccurrences(sr.id,today);await API.createTasks(occ)},'重複事項儲存失敗')
+    .then(ok=>{if(ok)toast(`已更新「${sr.title}」，今天以後重新產生 ${occ.length} 次`)});
+}
+function stopSeries(sr){
+  const today=todayStr();
+  const removed=state.tasks.filter(t=>t.seriesId===sr.id&&!t.done&&t.due>=today);
+  state.tasks=state.tasks.filter(t=>!removed.includes(t));
+  state.tasks.forEach(t=>{if(t.seriesId===sr.id)t.seriesId=null});
+  state.series=state.series.filter(x=>x!==sr);ui.srOpen.delete(sr.id);ui.repDrafts.delete('s:'+sr.id);ui.srStop=null;render();
+  persist(async()=>{await API.deleteUndoneOccurrences(sr.id,today);await API.deleteSeries(sr.id)},'停止重複失敗')
+    .then(ok=>{if(ok)toast(`已停止重複「${sr.title}」，刪除今天以後未完成的 ${removed.length} 次；其餘保留為一般任務`)});
+}
 
 /* ---------- actions：先更新畫面，再送到雲端 ---------- */
 const findT=id=>state.tasks.find(t=>t.id===id);
@@ -1590,6 +1834,12 @@ const actions={
   archive(t){setArchived([t.id],true);toast(`已封存「${t.title}」`,()=>setArchived([t.id],false))},
   unarchive(t){setArchived([t.id],false)},
   purge(t){state.tasks=state.tasks.filter(x=>x!==t);render();persist(()=>API.deleteTasks([t.id]),'刪除失敗');toast('已永久刪除',()=>putBack([t]))},
+  repOpen(t){ui.repDrafts.set('t:'+t.id,newRepDraft(t.due&&t.due>todayStr()?t.due:todayStr()));render()},
+  repCancel(t){ui.repDrafts.delete('t:'+t.id);render()},
+  repCreate(t,s,b){const key='t:'+t.id,r=ui.repDrafts.get(key);if(!r)return;const bad=repError(r,true);
+    if(bad){const er=b.closest('[data-rep-host]').querySelector('.err');er.textContent=bad;er.hidden=false;return}
+    ui.repDrafts.delete(key);createSeries({title:t.title,note:t.note,labels:t.labels||[],subs:t.subs,base:t.due||r.start},r,t)},
+  gotoSeries(t){const sr=seriesById(t.seriesId);if(sr)openSeries(sr.id,true)},
 };
 document.addEventListener('click',e=>{
   if(e.target.closest('[data-edit],.ttl-edit'))return; // 標題本身：單擊不展開，雙擊才編輯
@@ -1605,7 +1855,7 @@ document.addEventListener('click',e=>{
     toast(`已永久刪除 ${gone.length} 筆`,()=>putBack(gone));return}
   const host=b.closest('[data-id]');if(!host)return;const t=findT(host.dataset.id);if(!t)return;
   const sh=b.closest('[data-sid]');const s=sh?t.subs.find(x=>x.id===sh.dataset.sid):null;
-  actions[act]?.(t,s);
+  actions[act]?.(t,s,b);
 });
 // 欄位修改：離開欄位（change）時送出
 document.addEventListener('change',e=>{
@@ -1658,6 +1908,11 @@ document.addEventListener('keydown',e=>{ // 鍵盤：在任務列上按 Enter �
 $('#quick').addEventListener('click',e=>{const b=e.target.closest('[data-q]');if(!b)return;$('#add-due').value=b.dataset.q===''?'':addDays(+b.dataset.q);$('#add-title').focus()});
 $('#addform').addEventListener('submit',e=>{e.preventDefault();const v=$('#add-title').value.trim();if(!v){$('#add-title').focus();return}
   if(!state.loaded)return;
+  if(ui.repDrafts.has('add')){ // 重複事項：依設定產生每一次
+    const r=ui.repDrafts.get('add'),bad=repError(r,true);
+    if(bad){const er=$('#add-rep .err');er.textContent=bad;er.hidden=false;return}
+    createSeries({title:v,note:'',labels:[],subs:[]},r,null);
+    ui.repDrafts.delete('add');drawAddRep();$('#add-title').value='';$('#add-title').focus();return}
   const t={id:API.newId(),title:v,due:$('#add-due').value||null,note:'',done:false,doneAt:null,created:Date.now(),trashed:false,trashedAt:null,subs:[]};
   state.tasks.push(t);$('#add-title').value='';render();$('#add-title').focus();persist(()=>API.createTask(t),'新增失敗')});
 
@@ -1686,18 +1941,22 @@ $('#tier-table').addEventListener('change',e=>{const el=e.target;if(el.dataset.k
 $('#tier-table').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(!b)return;draft.tiers=draft.tiers.filter(t=>t.id!==b.dataset.del);drawTiers()});
 $('#tier-add').addEventListener('click',()=>{const fin=draft.tiers.filter(t=>t.max!=null).map(t=>t.max);const m=(fin.length?Math.max(...fin):0)+7;
   const pal=['#7A5CC2','#2E8FB8','#B5527F','#5C7A2E','#C2703A'];draft.tiers.push({id:API.newId(),name:'新層級',max:m,color:pal[draft.tiers.length%pal.length],hideDone:false});drawTiers()});
-$('#tier-reset').addEventListener('click',()=>{draft.tiers=API.defaultTiers();draft.groupBy='earliest';drawTiers();$('#tier-err').hidden=true});
+$('#tier-reset').addEventListener('click',()=>{draft.tiers=API.defaultTiers();draft.groupBy='earliest';$('#lead-days').value=3;drawTiers();$('#tier-err').hidden=true});
 $('#tier-save').addEventListener('click',()=>{
   draft.groupBy=document.querySelector('input[name=groupBy]:checked')?.value||'earliest';
   const err=$('#tier-err');const maxes=draft.tiers.filter(t=>t.max!=null).map(t=>t.max);
   if(draft.tiers.some(t=>!t.name.trim())){err.textContent='每個層級都需要名稱。';err.hidden=false;return}
   if(new Set(maxes).size!==maxes.length){err.textContent='有兩個層級的天數上限相同，請改成不同數字。';err.hidden=false;return}
+  const lead=Number($('#lead-days').value);
+  if(state.seriesReady&&!(Number.isInteger(lead)&&lead>=0&&lead<=30)){err.textContent='重複事項提前的天數請填 0 到 30 的整數。';err.hidden=false;return}
   err.hidden=true;
   const prev=state.settings.tiers, next=draft.tiers.map(t=>({...t,name:t.name.trim()})), groupBy=draft.groupBy;
-  state.settings.tiers=next;state.settings.groupBy=groupBy;draft=null;render();dlgS.close();
-  persist(async()=>{await API.saveTiers(next,prev);await API.updateSettings(state.settings.userId,{groupBy})},'層級設定儲存失敗')
+  const setPatch=state.seriesReady?{groupBy,leadDays:lead}:{groupBy};
+  state.settings.tiers=next;Object.assign(state.settings,setPatch);draft=null;render();dlgS.close();
+  persist(async()=>{await API.saveTiers(next,prev);await API.updateSettings(state.settings.userId,setPatch)},'層級設定儲存失敗')
     .then(ok=>{if(ok)toast('層級設定已儲存')})});
-$('#btn-settings').addEventListener('click',()=>{if(!state.loaded)return;draft=JSON.parse(JSON.stringify({tiers:state.settings.tiers,groupBy:state.settings.groupBy}));$('#tier-err').hidden=true;drawTiers();dlgS.showModal()});
+$('#btn-settings').addEventListener('click',()=>{if(!state.loaded)return;draft=JSON.parse(JSON.stringify({tiers:state.settings.tiers,groupBy:state.settings.groupBy}));$('#tier-err').hidden=true;
+  $('#lead-field').hidden=!state.seriesReady;$('#lead-days').value=state.settings.leadDays??3;drawTiers();dlgS.showModal()});
 
 /* ---------- backup dialog ---------- */
 const dlgB=$('#dlg-backup');

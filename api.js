@@ -10,7 +10,10 @@
 //   sub  : id, title, due(due_date), note, done(is_done), doneAt(done_at), sortOrder(sort_order)
 //   tier : id, name, max(max_days), color, hideDone(hide_done)
 //   label: id, name, color, sortOrder(sort_order)；task.labels = 這個任務掛的標籤 id 陣列（來自 task_labels）
-//   settings : groupBy(group_by), ui(ui_theme)
+//   task.seriesId(series_id)：屬於哪個重複系列（空白 = 一般任務）
+//   series: id, title, note, unit(repeat_unit), weekday, monthDay(month_day), start(start_date), end(end_date),
+//           subs[]：{id, title, note, offset(offset_days), sortOrder}，labels[]：標籤 id（來自 series_labels）
+//   settings : groupBy(group_by), ui(ui_theme), leadDays(series_lead_days)
 // 時間在畫面端一律用毫秒數字（Date.now()），日期用 'YYYY-MM-DD' 字串。
 // =====================================================================
 (() => {
@@ -116,6 +119,8 @@
       if (j?.code === 'PGRST106') msg = 'todo schema 尚未開放給 API，請到 Supabase 的 API 設定加入 Exposed schemas。';
       if (j?.code === 'PGRST205' || j?.code === '42P01') msg = /label/.test(j?.message || '') ? '找不到標籤資料表，請先在 Supabase 執行 supabase/004_labels.sql。' : '找不到資料表，請先在 Supabase 執行 schema.sql。';
       if ((j?.code === 'PGRST204' || j?.code === '42703') && /archived_at/.test(j?.message || '')) msg = '資料表還沒有「封存」欄位，請先在 Supabase 執行 supabase/003_tasks_archived_at.sql。';
+      if (/series/.test(j?.message || '') && ['PGRST205', '42P01', 'PGRST204', '42703', 'PGRST200'].includes(j?.code)) msg = '還沒有重複事項的資料表，請先在 Supabase 執行 supabase/005_recurring.sql。';
+      if (j?.code === '23505' && /series/.test(j?.message || '')) msg = '這個重複事項在那一天已經有一筆了。';
       throw new ApiError(msg, r.status, j?.code);
     }
     if (count) { const m = /\/(\d+)$/.exec(r.headers.get('content-range') || ''); return { rows: j || [], total: m ? Number(m[1]) : null }; }
@@ -141,16 +146,27 @@
   const fromSub = r => ({ id: r.id, title: r.title, due: r.due_date, note: r.note ?? '', done: r.is_done, doneAt: ms(r.done_at), sortOrder: r.sort_order });
   const fromTask = r => ({
     id: r.id, title: r.title, due: r.due_date, note: r.note ?? '', done: r.is_done, doneAt: ms(r.done_at),
-    trashed: r.is_trashed, trashedAt: ms(r.trashed_at), archivedAt: ms(r.archived_at), created: ms(r.created_at),
+    trashed: r.is_trashed, trashedAt: ms(r.trashed_at), archivedAt: ms(r.archived_at), created: ms(r.created_at), seriesId: r.series_id ?? null,
     subs: (r.subtasks || []).map(fromSub).sort((a, b) => a.sortOrder - b.sortOrder),
   });
   const fromTier = r => ({ id: r.id, name: r.name, max: r.max_days, color: r.color, hideDone: r.hide_done });
   const fromLabel = r => ({ id: r.id, name: r.name, color: r.color, sortOrder: r.sort_order });
+  const fromSeries = r => ({
+    id: r.id, title: r.title, note: r.note ?? '', unit: r.repeat_unit, weekday: r.weekday, monthDay: r.month_day,
+    start: r.start_date, end: r.end_date, created: ms(r.created_at),
+    subs: (r.series_subtasks || []).map(x => ({ id: x.id, title: x.title, note: x.note ?? '', offset: x.offset_days, sortOrder: x.sort_order })).sort((a, b) => a.sortOrder - b.sortOrder),
+    labels: (r.series_labels || []).map(x => x.label_id),
+  });
+  const seriesRow = x => ({
+    id: x.id, title: x.title, note: x.note || '', repeat_unit: x.unit,
+    weekday: x.unit === 'week' ? x.weekday : null, month_day: x.unit === 'month' ? x.monthDay : null,
+    start_date: x.start, end_date: x.end,
+  });
 
-  const TASK_COLS = { title: 'title', due: 'due_date', note: 'note', done: 'is_done', doneAt: 'done_at', trashed: 'is_trashed', trashedAt: 'trashed_at', archivedAt: 'archived_at', created: 'created_at' };
+  const TASK_COLS = { title: 'title', due: 'due_date', note: 'note', done: 'is_done', doneAt: 'done_at', trashed: 'is_trashed', trashedAt: 'trashed_at', archivedAt: 'archived_at', created: 'created_at', seriesId: 'series_id' };
   const SUB_COLS = { title: 'title', due: 'due_date', note: 'note', done: 'is_done', doneAt: 'done_at', sortOrder: 'sort_order' };
   const TIER_COLS = { name: 'name', max: 'max_days', color: 'color', hideDone: 'hide_done' };
-  const SET_COLS = { groupBy: 'group_by', ui: 'ui_theme' };
+  const SET_COLS = { groupBy: 'group_by', ui: 'ui_theme', leadDays: 'series_lead_days' };
   const TIME_KEYS = new Set(['doneAt', 'trashedAt', 'archivedAt', 'created']);
   function toRow(obj, cols) {
     const row = {};
@@ -158,7 +174,12 @@
     return row;
   }
   // archived_at 沒有值時不送出，避免還沒執行 003 SQL 時，連一般的新增都失敗
-  const taskRow = t => { const r = { id: t.id, ...toRow(t, TASK_COLS) }; if (r.archived_at == null) delete r.archived_at; return r; };
+  // series_id 也一樣：一般任務不送，還沒執行 005 SQL 時才不會影響一般任務
+  const taskRow = t => { const r = { id: t.id, ...toRow(t, TASK_COLS) }; if (r.archived_at == null) delete r.archived_at; if (r.series_id == null) delete r.series_id; return r; };
+  // 一次新增多筆時，每一筆的欄位必須相同：缺的欄位補 null
+  const sameKeys = rows => { const keys = [...new Set(rows.flatMap(Object.keys))]; return rows.map(r => Object.fromEntries(keys.map(k => [k, r[k] ?? null]))); };
+  // 可有可無的資料（標籤、重複事項）：資料表還沒建立時不影響其他功能
+  const optional = p => p.then(v => ({ ok: true, v }), e => { if (e.needsLogin || !(e.status >= 400 && e.status < 500)) throw e; return { ok: false, v: [] }; });
   const subRow = (taskId, s) => ({ id: s.id, task_id: taskId, ...toRow(s, SUB_COLS) });
   const tierRow = t => ({ id: t.id, name: t.name, max_days: t.max, color: t.color, hide_done: !!t.hideDone });
 
@@ -174,7 +195,7 @@
   ];
 
   /* ---------------- 對外提供的函式 ---------------- */
-  window.TodoAPI = {
+  const TodoAPI = window.TodoAPI = {
     ApiError, newId, defaultTiers,
 
     get isLoggedIn() { return !!session; },
@@ -187,10 +208,11 @@
 
     /** 讀取全部資料；新使用者第一次登入時，建立預設層級與個人設定 */
     async loadAll() {
-      const [taskRows, tierRows, setRows] = await Promise.all([
+      const [taskRows, tierRows, setRows, seriesRes] = await Promise.all([
         restAll('/tasks?select=*,subtasks(*)&order=created_at.asc,id.asc'),
         rest('GET', '/tiers?select=*'),
         rest('GET', '/user_settings?select=*'),
+        optional(restAll('/task_series?select=*,series_subtasks(*),series_labels(label_id)&order=created_at.asc,id.asc')),
       ]);
       // 標籤：還沒執行 004_labels.sql 時不影響其他功能，只是標籤功能暫時不能用
       let labelRows = [], linkRows = [], labelsReady = true;
@@ -220,7 +242,8 @@
       return {
         tasks: taskRows.map(r => ({ ...fromTask(r), labels: linksByTask.get(r.id) || [] })),
         labels: labelRows.map(fromLabel), labelsReady,
-        settings: { tiers, groupBy: s.group_by, ui: s.ui_theme, userId: s.user_id },
+        series: seriesRes.v.map(fromSeries), seriesReady: seriesRes.ok,
+        settings: { tiers, groupBy: s.group_by, ui: s.ui_theme, userId: s.user_id, leadDays: s.series_lead_days ?? 3 },
       };
     },
 
@@ -229,6 +252,17 @@
       await rest('POST', '/tasks', { body: taskRow(t), prefer: 'return=minimal' });
       if (t.subs?.length) await rest('POST', '/subtasks', { body: t.subs.map(s => subRow(t.id, s)), prefer: 'return=minimal' });
       if (t.labels?.length) await rest('POST', '/task_labels', { body: t.labels.map(id => ({ task_id: t.id, label_id: id })), prefer: 'resolution=ignore-duplicates,return=minimal' });
+    },
+    /** 一次新增多筆母任務（含子任務、標籤），重複事項產生每一次時使用；每 200 筆送一次 */
+    async createTasks(list) {
+      for (let i = 0; i < list.length; i += 200) {
+        const part = list.slice(i, i + 200);
+        await rest('POST', '/tasks', { body: sameKeys(part.map(taskRow)), prefer: 'return=minimal' });
+        const subs = part.flatMap(t => (t.subs || []).map(x => subRow(t.id, x)));
+        if (subs.length) await rest('POST', '/subtasks', { body: sameKeys(subs), prefer: 'return=minimal' });
+        const links = part.flatMap(t => (t.labels || []).map(id => ({ task_id: t.id, label_id: id })));
+        if (links.length) await rest('POST', '/task_labels', { body: links, prefer: 'resolution=ignore-duplicates,return=minimal' });
+      }
     },
     updateTask: (id, patch) => rest('PATCH', '/tasks?id=eq.' + encodeURIComponent(id), { body: toRow(patch, TASK_COLS), prefer: 'return=minimal' }),
     /** 一次修改多筆母任務（全部封存用） */
@@ -257,6 +291,24 @@
     },
     addTaskLabel: (taskId, labelId) => rest('POST', '/task_labels', { body: { task_id: taskId, label_id: labelId }, prefer: 'resolution=ignore-duplicates,return=minimal' }),
     removeTaskLabel: (taskId, labelId) => rest('DELETE', '/task_labels?task_id=eq.' + encodeURIComponent(taskId) + '&label_id=eq.' + encodeURIComponent(labelId), { prefer: 'return=minimal' }),
+
+    /* ---------- 重複事項 ---------- */
+    async createSeries(x) {
+      await rest('POST', '/task_series', { body: seriesRow(x), prefer: 'return=minimal' });
+      await TodoAPI.saveSeriesTemplate(x, true);
+    },
+    updateSeries: x => { const { id, ...row } = seriesRow(x); return rest('PATCH', '/task_series?id=eq.' + encodeURIComponent(id), { body: row, prefer: 'return=minimal' }); },
+    /** 子任務範本與標籤範本：整組換掉 */
+    async saveSeriesTemplate(x, isNew = false) {
+      const q = 'series_id=eq.' + encodeURIComponent(x.id);
+      if (!isNew) await Promise.all([rest('DELETE', '/series_subtasks?' + q, { prefer: 'return=minimal' }), rest('DELETE', '/series_labels?' + q, { prefer: 'return=minimal' })]);
+      if (x.subs.length) await rest('POST', '/series_subtasks', { body: x.subs.map((t, i) => ({ id: t.id, series_id: x.id, title: t.title, note: t.note || '', offset_days: t.offset ?? null, sort_order: i })), prefer: 'return=minimal' });
+      if (x.labels.length) await rest('POST', '/series_labels', { body: x.labels.map(id => ({ series_id: x.id, label_id: id })), prefer: 'resolution=ignore-duplicates,return=minimal' });
+    },
+    /** 刪除規則；已完成的那幾次由資料庫自動變回一般任務（series_id 設為空白） */
+    deleteSeries: id => rest('DELETE', '/task_series?id=eq.' + encodeURIComponent(id), { prefer: 'return=minimal' }),
+    /** 刪除某個重複系列在 fromDate（含）以後、尚未完成的每一次（含垃圾桶裡的） */
+    deleteUndoneOccurrences: (seriesId, fromDate) => rest('DELETE', '/tasks?series_id=eq.' + encodeURIComponent(seriesId) + '&is_done=eq.false&due_date=gte.' + fromDate, { prefer: 'return=minimal' }),
 
     updateSettings: (userId, patch) => rest('PATCH', '/user_settings?user_id=eq.' + encodeURIComponent(userId), { body: toRow(patch, SET_COLS), prefer: 'return=minimal' }),
   };
