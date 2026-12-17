@@ -403,8 +403,14 @@ h1{padding-top:.25em}
 #app[data-view="split"] #cal-pane{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;padding-right:2px}
 @media (max-width:1099px){.only-wide{display:none}}
 .task.hl{box-shadow:0 0 0 2px var(--accent-2)}
-.task.flash{animation:flash 1.4s ease-out}
+.task.flash,.ditem.flash{animation:flash 1.4s ease-out}
 @keyframes flash{0%,40%{box-shadow:0 0 0 3px var(--accent-2),0 0 22px -4px var(--accent-2)}100%{box-shadow:none}}
+/* 從月曆點進來的目標（大項目標題列或子項目）：用橘黃色閃三下，之後留下淡色外框，直到點別的地方 */
+:root{--target:#F5A623}
+.cal-target{border-radius:8px;box-shadow:0 0 0 2px color-mix(in srgb,var(--target) 60%,transparent);position:relative;z-index:1}
+.cal-target.pulse{animation:calpulse .6s ease-in-out 3}
+@keyframes calpulse{0%,100%{box-shadow:0 0 0 2px color-mix(in srgb,var(--target) 60%,transparent)}50%{box-shadow:0 0 0 3px var(--target),0 0 20px 3px var(--target);background-color:color-mix(in srgb,var(--target) 16%,transparent)}}
+@media (prefers-reduced-motion:reduce){.cal-target.pulse{box-shadow:0 0 0 3px var(--target),0 0 14px var(--target)}}
 
 /* ===================== 月曆 ===================== */
 .cal-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
@@ -840,7 +846,7 @@ function taskHTML(t){
   if(t.subs.length)meta.push(`子任務 ${doneSubs}/${t.subs.length}`);
   if(t.note)meta.push('有備註');
   let h=`<article class="task${t.done?' done':''}${open?' open':''}${ui.hl.has(t.id)?' hl':''}" data-id="${t.id}">
-  <div class="row" data-act="expand" role="button" tabindex="0" aria-expanded="${open}" title="點一下展開／收合">
+  <div class="row${tgtCls(t.id)}" data-act="expand" role="button" tabindex="0" aria-expanded="${open}" title="點一下展開／收合">
     <button class="check" type="button" data-act="toggle" aria-pressed="${t.done}" aria-label="標記完成">${CHECK}</button>
     <div class="ttl"><span class="ttl-text" data-edit title="點兩下編輯標題">${esc(t.title)}${dotsHTML(t)}</span>${meta.length?`<span class="ttl-meta">${meta.join(' · ')}</span>`:''}</div>
     <span class="due"><span class="pill" style="--c:${colorFor(d)}">${dayText(d)}</span>${t.due?`<span class="dstr mono">${shortDate(t.due)}</span>`:''}</span>
@@ -858,7 +864,7 @@ function taskHTML(t){
 }
 function subHTML(t,s){
   const noteOpen=ui.subNote.has(s.id);
-  return `<div class="sub${s.done?' done':''}" data-sid="${s.id}">
+  return `<div class="sub${s.done?' done':''}${tgtCls(t.id,s.id)}" data-sid="${s.id}">
     <div class="subrow">
       <button class="check" type="button" data-act="toggleSub" aria-pressed="${s.done}" aria-label="子任務完成">${CHECK}</button>
       <input class="sub-title" id="st-${s.id}" data-sf="title" value="${esc(s.title)}" aria-label="子任務標題">
@@ -876,7 +882,7 @@ function doneItemHTML(t,inArchive=false){
   const open=ui.doneOpen.has(t.id);
   const doneSubs=t.subs.filter(s=>s.done).length;
   let h=`<div class="ditem${open?' open':''}" data-id="${t.id}">
-    <button class="dexp" type="button" data-act="doneExpand" aria-expanded="${open}" title="展開以檢視或修改內容"><span class="caret" aria-hidden="true"></span><span class="t">${esc(t.title)}${dotsHTML(t)}${t.subs.length?`（子任務 ${doneSubs}/${t.subs.length}）`:''}${t.note?' · 有備註':''}</span></button>
+    <button class="dexp${tgtCls(t.id)}" type="button" data-act="doneExpand" aria-expanded="${open}" title="展開以檢視或修改內容"><span class="caret" aria-hidden="true"></span><span class="t">${esc(t.title)}${dotsHTML(t)}${t.subs.length?`（子任務 ${doneSubs}/${t.subs.length}）`:''}${t.note?' · 有備註':''}</span></button>
     <span class="when mono">${t.doneAt?'完成於 '+shortDate(ymd(new Date(t.doneAt))):''}</span>
     <button class="mini" type="button" data-act="undone">取消完成</button>${t.archivedAt?'<button class="mini" type="button" data-act="unarchive">取消封存</button>':inArchive?'':'<button class="mini" type="button" data-act="archive">封存</button>'}<button class="mini" type="button" data-act="trash">丟到垃圾桶</button>`;
   if(open)h+=`<div class="detail ddetail-edit">${editFieldsHTML(t,true)}
@@ -1023,14 +1029,14 @@ function calIndex(){
     if(t.done&&t.doneAt)at(dayOf(t.doneAt)).done.push({task:t.id,title:t.title,at:t.doneAt});
     else if(!t.done&&t.due)at(t.due).due.push({task:t.id,title:t.title,due:t.due});
     for(const s of t.subs){
-      if(s.done&&s.doneAt)at(dayOf(s.doneAt)).done.push({task:t.id,title:s.title,parent:t.title,at:s.doneAt});
-      else if(!s.done&&!t.done&&s.due)at(s.due).due.push({task:t.id,title:s.title,parent:t.title,due:s.due});
+      if(s.done&&s.doneAt)at(dayOf(s.doneAt)).done.push({task:t.id,sub:s.id,title:s.title,parent:t.title,at:s.doneAt});
+      else if(!s.done&&!t.done&&s.due)at(s.due).due.push({task:t.id,sub:s.id,title:s.title,parent:t.title,due:s.due});
     }}
   for(const v of m.values())v.done.sort((a,b)=>a.at-b.at);
   return m;
 }
-const ciHTML=(it,kind)=>`<span class="ci k-${kind}" role="button" tabindex="0" data-task="${it.task}" ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''} title="${esc((it.parent?it.parent+' › ':'')+it.title)}">${esc(it.title)}</span>`;
-const dItemHTML=(it,kind)=>`<button class="ditem2 k-${kind}" type="button" data-task="${it.task}" ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''}>
+const ciHTML=(it,kind)=>`<span class="ci k-${kind}" role="button" tabindex="0" data-task="${it.task}" ${it.sub?`data-sub="${it.sub}"`:''} ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''} title="${esc((it.parent?it.parent+' › ':'')+it.title)}">${esc(it.title)}</span>`;
+const dItemHTML=(it,kind)=>`<button class="ditem2 k-${kind}" type="button" data-task="${it.task}" ${it.sub?`data-sub="${it.sub}"`:''} ${kind==='due'?`style="--c:${colorFor(daysLeft(it.due))}"`:''}>
   <span class="dot"></span><span class="t">${it.parent?`<span class="par">${esc(it.parent)} › </span>`:''}${esc(it.title)}</span>
   <span class="st">${kind==='due'?dayText(daysLeft(it.due)):'完成'}</span></button>`;
 
@@ -1186,22 +1192,41 @@ async function exportReport(how){
 }
 
 /* 點月曆上的事項：切到清單（並排時直接在左邊）並展開、捲到那個任務 */
-function focusTask(id){
+/* 目標標示：ui.target={id,sub,pulse}。sub 有值 = 只標子項目那一行；沒有 = 標大項目的標題列。
+   記在 ui 裡，畫面重畫（例如自動同步）後標示仍在；點別的地方才清掉。 */
+ui.target=null;let targetSeq=0,targetTimer=null;
+function tgtCls(id,sid){const g=ui.target;return g&&g.id===id&&(g.sub||null)===(sid||null)?' cal-target'+(g.pulse?' pulse':''):''}
+function clearTarget(){ui.target=null;clearTimeout(targetTimer);document.querySelectorAll('.cal-target').forEach(x=>x.classList.remove('cal-target','pulse'))}
+document.addEventListener('pointerdown',e=>{if(ui.target&&!e.target.closest('.cal-target'))clearTarget()},true);
+
+function focusTask(id,subId){
   const t=findT(id);if(!t)return;
+  const sub=subId?t.subs.find(s=>s.id===subId)||null:null;
   if(effView()==='cal')setView('list');
   ui.open.add(id);
   if(t.done){ui.doneOpen.add(id)}
+  clearTimeout(targetTimer);const tok=++targetSeq;
+  ui.target={id,sub:sub?sub.id:null,pulse:false,tok};
   render();
   let el=document.querySelector(`#list-pane [data-id="${id}"]`);
   if(!el&&t.done){ui.showArchived=true;render();el=document.querySelector(`#list-pane [data-id="${id}"]`)}
   if(el&&el.closest('#done-drawer'))$('#done-drawer').open=true;
-  if(!el)return;
-  el.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
-  el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');
+  if(!el){ui.target=null;return}
+  const tg=el.querySelector('.cal-target')||el, calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  tg.scrollIntoView({block:'center',behavior:calm?'auto':'smooth'});
+  // 等捲動停下來才開始閃，避免捲到時已經閃完
+  let started=false;
+  const go=()=>{
+    document.removeEventListener('scrollend',go,true);
+    if(started||ui.target?.tok!==tok)return;started=true;
+    ui.target.pulse=true;document.querySelectorAll('.cal-target').forEach(x=>x.classList.add('pulse'));
+    targetTimer=setTimeout(()=>{if(ui.target?.tok!==tok)return;ui.target.pulse=false;document.querySelectorAll('.cal-target.pulse').forEach(x=>x.classList.remove('pulse'))},1900);
+  };
+  document.addEventListener('scrollend',go,true);setTimeout(go,calm?0:700);
 }
 
 $('#cal-pane').addEventListener('click',e=>{
-  const item=e.target.closest('[data-task]');if(item){e.stopPropagation();focusTask(item.dataset.task);return}
+  const item=e.target.closest('[data-task]');if(item){e.stopPropagation();focusTask(item.dataset.task,item.dataset.sub);return}
   const day=e.target.closest('[data-day]');if(day){ui.cal.sel=day.dataset.day;render();return}
   const m=e.target.closest('[data-cal-mode]');if(m){ui.cal.mode=m.dataset.calMode;ui.cal.anchor=ui.cal.sel;render();return}
   const b=e.target.closest('[data-cal]');if(!b)return;const c=ui.cal;
