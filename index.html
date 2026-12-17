@@ -714,7 +714,7 @@ html[data-ui="tech-dark"] .s-done{color:#7FD3A4}
       <button class="btn primary" type="button" id="bk-download">下載備份檔 (.json)</button>
       <button class="btn" type="button" id="bk-copy">複製備份內容</button>
     </div>
-    <div class="field"><label for="bk-import-text">匯入：選擇備份檔，或貼上備份內容（只匯入待辦事項，會新增到雲端，不會刪除現有資料）</label>
+    <div class="field"><label for="bk-import-text">匯入：選擇備份檔，或貼上備份內容（匯入待辦事項與標籤，會新增到雲端，不會刪除現有資料）</label>
       <input type="file" id="bk-file" accept=".json,application/json">
       <textarea id="bk-import-text" rows="4" placeholder="貼上備份內容"></textarea>
     </div>
@@ -1701,8 +1701,10 @@ $('#btn-settings').addEventListener('click',()=>{if(!state.loaded)return;draft=J
 
 /* ---------- backup dialog ---------- */
 const dlgB=$('#dlg-backup');
-const backupJSON=()=>JSON.stringify({app:'todo-board',version:2,exportedAt:new Date().toISOString(),
-  tasks:state.tasks,settings:{tiers:state.settings.tiers,groupBy:state.settings.groupBy,ui:state.settings.ui}},null,2);
+// 第 3 版：多存標籤清單（名稱、顏色），任務裡的 labels 是標籤 id，靠這份清單才對得回去
+const backupJSON=()=>JSON.stringify({app:'todo-board',version:3,exportedAt:new Date().toISOString(),
+  tasks:state.tasks,labels:state.labels.map(l=>({id:l.id,name:l.name,color:l.color})),
+  settings:{tiers:state.settings.tiers,groupBy:state.settings.groupBy,ui:state.settings.ui}},null,2);
 $('#btn-backup').addEventListener('click',()=>{$('#bk-msg').textContent='';$('#bk-import-text').value='';$('#bk-file').value='';dlgB.showModal()});
 $('#bk-download').addEventListener('click',()=>{try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([backupJSON()],{type:'application/json'}));
   a.download=`待辦備份-${todayStr()}.json`;document.body.appendChild(a);a.click();a.remove();$('#bk-msg').textContent='已下載備份檔。若沒有出現下載，請改用「複製備份內容」。'}catch(e){$('#bk-msg').textContent='這個環境無法下載檔案，請改用「複製備份內容」。'}});
@@ -1710,17 +1712,37 @@ $('#bk-copy').addEventListener('click',()=>{const txt=backupJSON();navigator.cli
   .catch(()=>{const ta=$('#bk-import-text');ta.value=txt;ta.select();$('#bk-msg').textContent='無法自動複製，內容已放進下方欄位並選取，請按 Ctrl+C。'})});
 $('#bk-file').addEventListener('change',async e=>{const f=e.target.files[0];if(f)$('#bk-import-text').value=await f.text()});
 $('#bk-import').addEventListener('click',()=>{
-  let list;
-  try{const o=JSON.parse($('#bk-import-text').value);list=(o.state||o).tasks;if(!Array.isArray(list))throw 0}
+  let list,bLabels;
+  try{const o=JSON.parse($('#bk-import-text').value),src=o.state||o;list=src.tasks;if(!Array.isArray(list))throw 0;
+    bLabels=Array.isArray(src.labels)?src.labels:[]} // 第 2 版以前的備份沒有標籤清單
   catch(e){$('#bk-msg').textContent='讀不懂這份內容。請確認是從這個程式下載或複製的備份。';return}
+  const txt=v=>String(v??'').trim();
+  // 標籤對照：備份裡的標籤 id → 目前帳號的標籤 id
+  //   1. 這個 id 的標籤還在 → 直接用；2. 名稱相同 → 合併到現有的；3. 都對不到 → 建立同名同色的新標籤
+  const idMap=new Map(),newLabels=[];
+  if(state.labelsReady){
+    const byId=new Map(state.labels.map(l=>[l.id,l])),byName=new Map(state.labels.map(l=>[l.name.trim(),l]));
+    for(const bl of bLabels){if(!bl||!bl.id)continue;
+      if(byId.has(bl.id)){idMap.set(bl.id,bl.id);continue}
+      const name=txt(bl.name);if(!name)continue;
+      const hit=byName.get(name);if(hit){idMap.set(bl.id,hit.id);continue}
+      const nl={id:API.newId(),name,color:/^#[0-9A-Fa-f]{6}$/.test(bl.color)?bl.color:LPAL[(state.labels.length+newLabels.length)%LPAL.length]};
+      newLabels.push(nl);byName.set(name,nl);idMap.set(bl.id,nl.id)}
+    for(const t of list)for(const id of (t&&t.labels)||[])if(!idMap.has(id)&&byId.has(id))idMap.set(id,id); // 舊備份：只對得回 id 還在的
+  }
   // 匯入一律產生新的編號，新增到雲端，不覆蓋現有資料；舊版的範例資料略過
   const now=Date.now();
-  const tasks=list.filter(t=>t&&t.title&&!t.sample).map((t,i)=>({id:API.newId(),title:String(t.title),due:t.due||null,note:t.note||'',
-    done:!!t.done,doneAt:t.done?(t.doneAt||now):null,trashed:!!t.trashed,trashedAt:t.trashed?(t.trashedAt||now):null,created:t.created||now+i,
-    subs:(t.subs||[]).filter(s=>s&&s.title).map((s,j)=>({id:API.newId(),title:String(s.title),due:s.due||null,note:s.note||'',done:!!s.done,doneAt:s.done?(s.doneAt||now):null,sortOrder:j+1}))}));
+  const tasks=list.filter(t=>t&&txt(t.title)&&!t.sample).map((t,i)=>({id:API.newId(),title:txt(t.title),due:t.due||null,note:t.note||'',
+    done:!!t.done,doneAt:t.done?(t.doneAt||now):null,archivedAt:t.done&&t.archivedAt?t.archivedAt:null,
+    trashed:!!t.trashed,trashedAt:t.trashed?(t.trashedAt||now):null,created:t.created||now+i,
+    labels:[...new Set(((t.labels)||[]).map(id=>idMap.get(id)).filter(Boolean))],
+    subs:(t.subs||[]).filter(s=>s&&txt(s.title)).map((s,j)=>({id:API.newId(),title:txt(s.title),due:s.due||null,note:s.note||'',done:!!s.done,doneAt:s.done?(s.doneAt||now):null,sortOrder:j+1}))}));
   if(!tasks.length){$('#bk-msg').textContent='這份備份裡沒有可以匯入的待辦事項。';return}
-  dlgB.close();state.tasks.push(...tasks);render();
-  persist(async()=>{for(const t of tasks)await API.createTask(t)},'匯入失敗').then(ok=>{if(ok)toast(`已匯入 ${tasks.length} 筆待辦到雲端`)});
+  const prevLabels=state.labels,nextLabels=[...prevLabels,...newLabels];
+  dlgB.close();state.labels=nextLabels;state.tasks.push(...tasks);render();
+  persist(async()=>{if(newLabels.length)await API.saveLabels(nextLabels,prevLabels); // 先建標籤，任務才掛得上去
+    for(const t of tasks)await API.createTask(t)},'匯入失敗')
+    .then(ok=>{if(ok)toast(`已匯入 ${tasks.length} 筆待辦到雲端${newLabels.length?`，新增 ${newLabels.length} 個標籤`:''}`)});
 });
 document.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',()=>b.closest('dialog').close()));
 
